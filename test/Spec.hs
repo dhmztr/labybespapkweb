@@ -5,9 +5,12 @@ import System.Exit (exitFailure, exitSuccess)
 
 main :: IO ()
 main = do
-  let rynekWroclaw = (51.1099, 17.0326)
+  let poludnieWroclaw = (51.08, 17.03)
+  let polnocWroclaw = (51.15, 17.05)
   let pozaMiastem = (52.2297, 21.0122)
-  if inPolygon cityQuad rynekWroclaw && not (inPolygon cityQuad pozaMiastem)
+  if inPolygon cityQuad poludnieWroclaw
+    && inPolygon cityQuad polnocWroclaw
+    && not (inPolygon cityQuad pozaMiastem)
     then do
       putStrLn "OK: testy jednostkowe inPolygon (granice Wroclawia) zaliczone."
       exitSuccess
