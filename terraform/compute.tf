@@ -160,6 +160,8 @@ resource "aws_ecs_service" "app" {
 
   depends_on = [
     aws_lb_listener.https,
-    aws_secretsmanager_secret_version.db
+    aws_secretsmanager_secret_version.db,
+    terraform_data.ecr_push,
+    terraform_data.db_migrate,
   ]
 }

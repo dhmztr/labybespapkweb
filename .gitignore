@@ -35,3 +35,5 @@ elm-stuff/
 *.tfstate.*
 *.tfvars
 .terraform.lock.hcl
+
+cosign.key
