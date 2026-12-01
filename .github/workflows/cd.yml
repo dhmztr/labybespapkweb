@@ -47,12 +47,14 @@ jobs:
           docker build -t unter-app:${{ github.sha }} .
 
       - name: Test bezpieczenstwa obrazu (Trivy)
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          image-ref: unter-app:${{ github.sha }}
-          format: table
-          exit-code: '0'
-          severity: CRITICAL,HIGH
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:latest image \
+            --format table \
+            --exit-code 0 \
+            --severity CRITICAL,HIGH \
+            unter-app:${{ github.sha }}
 
       - name: Testy integracyjne (App + PostgreSQL + Redis)
         run: |
@@ -84,7 +86,10 @@ jobs:
             -e REDIS_PORT=6379 \
             unter-app:${{ github.sha }}
 
-          sleep 3
+          for i in $(seq 1 15); do
+            curl -sf http://localhost:8080/zdrowie | grep -q "ok" && break
+            sleep 1
+          done
 
           echo "1) Healthcheck /zdrowie"
           curl -sf http://localhost:8080/zdrowie | grep -q "ok"
