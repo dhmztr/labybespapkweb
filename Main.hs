@@ -14,7 +14,7 @@ import Data.Aeson
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy.Char8 qualified as BL8
-import Data.Char (intToDigit)
+import Data.Char (intToDigit, isSpace)
 import Data.Map qualified as M
 import Data.Maybe (fromMaybe)
 import Data.Password.Argon2
@@ -81,7 +81,8 @@ main = do
   redisConn <- R.connect  R.defaultConnectInfo {R.connectHost = redisHost, R.connectPort = R.PortNumber (fromIntegral redisPort)}
   mvlimiter <- newMVar M.empty 
   mapM_ (\k -> forkIO (petlaKierowcy mvkierowcy (idKierowcy k))) map_kierowcow 
-  run 8080 (loggerMiddleware (limiterIP mvlimiter (serve (Proxy :: Proxy FullAPI) (serwer redisConn przejazdy mvkierowcy pool))))
+  trustedProxy <- (== Just "true") <$> lookupEnv "TRUST_ALB_PROXY"
+  run 8080 (loggerMiddleware trustedProxy (limiterIP trustedProxy mvlimiter (serve (Proxy :: Proxy FullAPI) (serwer redisConn przejazdy mvkierowcy pool))))
 
 wygeneruj_kierowcow :: [Only Int] -> IO [Kierowca]
 wygeneruj_kierowcow [] = return []
@@ -125,12 +126,12 @@ sprawdzCooldown mv klucz prog czasokna = do
                       return True
                         
 
-limiterIP :: MVar (M.Map String (UTCTime,Int)) -> Middleware
-limiterIP mv app req respond =
+limiterIP :: Bool -> MVar (M.Map String (UTCTime,Int)) -> Middleware
+limiterIP trustedProxy mv app req respond =
  if pathInfo req `elem` [["login"], ["rejestracja"], ["wystawkomentarz"], ["zamowienie"]]
   then do 
-        let ip = case lookup "X-Forwarded-For" (requestHeaders req) of
-                   Just xff -> BS8.unpack (BS8.takeWhile (/= ',') xff)
+        let ip = case if trustedProxy then lookup "X-Forwarded-For" (requestHeaders req) else Nothing of
+                   Just xff -> BS8.unpack (BS8.dropWhile isSpace (last (BS8.split ',' xff)))
                    Nothing  -> takeWhile (/= ':') (show (remoteHost req))
         dozwolone <- sprawdzCooldown mv ip 5 10
         if dozwolone
@@ -138,12 +139,12 @@ limiterIP mv app req respond =
           else respond (responseLBS status429 [] "Za duzo zapytan")
       else app req respond
 
-loggerMiddleware :: Middleware
-loggerMiddleware app req respond = app req $ \res -> do
+loggerMiddleware :: Bool -> Middleware
+loggerMiddleware trustedProxy app req respond = app req $ \res -> do
   let code = statusCode (responseStatus res)
       path = pathInfo req
-      ip = case lookup "X-Forwarded-For" (requestHeaders req) of
-             Just xff -> BS8.unpack (BS8.takeWhile (/= ',') xff)
+      ip = case if trustedProxy then lookup "X-Forwarded-For" (requestHeaders req) else Nothing of
+             Just xff -> BS8.unpack (BS8.dropWhile isSpace (last (BS8.split ',' xff)))
              Nothing  -> takeWhile (/= ':') (show (remoteHost req))
   when (code >= 400) $ do
     teraz <- getCurrentTime

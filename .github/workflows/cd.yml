@@ -52,7 +52,7 @@ jobs:
             -v /var/run/docker.sock:/var/run/docker.sock \
             aquasec/trivy:latest image \
             --format table \
-            --exit-code 0 \
+            --exit-code 1 \
             --severity CRITICAL,HIGH \
             unter-app:${{ github.sha }}
 
@@ -110,7 +110,7 @@ jobs:
   push-and-sign:
     name: 3. Publikacja w ECR, wersjonowanie i podpis (Cosign)
     needs: build-scan-and-test
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: Pobranie kodu
@@ -159,7 +159,7 @@ jobs:
   deploy-and-verify:
     name: 4. Wdrozenie na ECS Fargate i testy produkcyjne
     needs: push-and-sign
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: Konfiguracja poswiadczen AWS

@@ -116,6 +116,7 @@ resource "aws_ecs_task_definition" "app" {
         }
       ]
       environment = [
+        { name = "TRUST_ALB_PROXY", value = "true" },
         { name = "PGHOST", value = aws_db_instance.postgres.address },
         { name = "PGPORT", value = "5432" },
         { name = "PGSSLMODE", value = "require" },
