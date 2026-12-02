@@ -58,6 +58,10 @@ jobs:
 
       - name: Testy integracyjne (App + PostgreSQL + Redis)
         run: |
+          trap 'docker logs test-app 2>&1 || true
+                docker logs test-postgres 2>&1 || true
+                docker logs test-redis 2>&1 || true' EXIT
+
           docker network create unter-test-net
 
           docker run -d --name test-postgres --network unter-test-net \
@@ -72,7 +76,13 @@ jobs:
 
           echo "Oczekiwanie na gotowosc bazy i Redisa..."
           for i in $(seq 1 15); do
-            docker exec test-postgres pg_isready -U unter -d unter && break
+            if docker exec test-postgres pg_isready -h 127.0.0.1 -U unter -d unter; then
+              break
+            fi
+            if [ "$i" -eq 15 ]; then
+              echo "PostgreSQL nie jest gotowy"
+              exit 1
+            fi
             sleep 2
           done
 
@@ -106,6 +116,7 @@ jobs:
 
           docker rm -f test-app test-postgres test-redis
           docker network rm unter-test-net
+          trap - EXIT
 
   push-and-sign:
     name: 3. Publikacja w ECR, wersjonowanie i podpis (Cosign)
