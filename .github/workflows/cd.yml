@@ -1,0 +1,193 @@
+name: CI/CD - unter-hs
+
+on:
+  push:
+    branches:
+      - main
+      - cicd
+  pull_request:
+    branches:
+      - main
+      - cicd
+
+env:
+  AWS_REGION: eu-central-1
+  ECR_REPOSITORY: unter-app
+  ECS_CLUSTER: unter-cluster
+  ECS_SERVICE: unter-service
+  APP_URL: https://app.unter.dynv6.net
+
+jobs:
+  unit-tests:
+    name: 1. Testy jednostkowe (Haskell + Elm)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pobranie kodu
+        uses: actions/checkout@v4
+
+      - name: Budowa srodowiska Nix i kompilacja Elm/Haskell
+        run: |
+          docker build --target builder -t unter-builder .
+
+      - name: Uruchomienie testow jednostkowych (Spec.hs)
+        run: |
+          docker run --rm -v "$PWD/test:/unter-hs/test" unter-builder \
+            nix-shell shell.nix --run "runghc -i. test/Spec.hs"
+
+  build-scan-and-test:
+    name: 2. Budowa obrazu, skan CVE i testy integracyjne
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pobranie kodu
+        uses: actions/checkout@v4
+
+      - name: Budowa obrazu kontenera
+        run: |
+          docker build -t unter-app:${{ github.sha }} .
+
+      - name: Test bezpieczenstwa obrazu (Trivy)
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:latest image \
+            --format table \
+            --exit-code 1 \
+            --severity CRITICAL,HIGH \
+            unter-app:${{ github.sha }}
+
+      - name: Testy integracyjne (App + PostgreSQL + Redis)
+        run: |
+          docker network create unter-test-net
+
+          docker run -d --name test-postgres --network unter-test-net \
+            -e POSTGRES_USER=unter \
+            -e POSTGRES_PASSWORD=testpass \
+            -e POSTGRES_DB=unter \
+            -v "$PWD/migrations:/docker-entrypoint-initdb.d" \
+            postgres:16-alpine
+
+          docker run -d --name test-redis --network unter-test-net \
+            redis:7-alpine
+
+          echo "Oczekiwanie na gotowosc bazy i Redisa..."
+          for i in $(seq 1 15); do
+            docker exec test-postgres pg_isready -U unter -d unter && break
+            sleep 2
+          done
+
+          docker run -d --name test-app --network unter-test-net -p 8080:8080 \
+            -e PGHOST=test-postgres \
+            -e PGPORT=5432 \
+            -e PGDATABASE=unter \
+            -e PGUSER=unter \
+            -e PGPASSWORD=testpass \
+            -e REDIS_HOST=test-redis \
+            -e REDIS_PORT=6379 \
+            unter-app:${{ github.sha }}
+
+          for i in $(seq 1 15); do
+            curl -sf http://localhost:8080/zdrowie | grep -q "ok" && break
+            sleep 1
+          done
+
+          echo "1) Healthcheck /zdrowie"
+          curl -sf http://localhost:8080/zdrowie | grep -q "ok"
+
+          echo "2) Lista kierowcow z bazy /kierowcy"
+          curl -sf http://localhost:8080/kierowcy | grep -q "\["
+
+          echo "3) Rejestracja i weryfikacja sesji w Redisie (/rejestracja -> /ja)"
+          TOKEN=$(curl -sf -X POST http://localhost:8080/rejestracja \
+            -H "content-type: application/json" \
+            -d '{"email":"ci-test@unter.pl","haslo":"BezpieczneHaslo123!"}' | jq -r '.token')
+          test -n "$TOKEN" -a "$TOKEN" != "null"
+          curl -sf http://localhost:8080/ja -H "Authorization: Bearer $TOKEN" | grep -q "ci-test@unter.pl"
+
+          docker rm -f test-app test-postgres test-redis
+          docker network rm unter-test-net
+
+  push-and-sign:
+    name: 3. Publikacja w ECR, wersjonowanie i podpis (Cosign)
+    needs: build-scan-and-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pobranie kodu
+        uses: actions/checkout@v4
+
+      - name: Konfiguracja poswiadczen AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Logowanie do Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Budowa, wersjonowanie i wypchniecie obrazu do ECR
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          VERSION_TAG: v1.0.${{ github.run_number }}
+        run: |
+          docker build \
+            -t $REGISTRY/$ECR_REPOSITORY:${{ github.sha }} \
+            -t $REGISTRY/$ECR_REPOSITORY:$VERSION_TAG \
+            -t $REGISTRY/$ECR_REPOSITORY:latest .
+          docker push $REGISTRY/$ECR_REPOSITORY:${{ github.sha }}
+          docker push $REGISTRY/$ECR_REPOSITORY:$VERSION_TAG
+          docker push $REGISTRY/$ECR_REPOSITORY:latest
+
+      - name: Instalacja Cosign
+        uses: sigstore/cosign-installer@v3.7.0
+
+      - name: Podpisanie obrazu w ECR kluczem prywatnym
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          DIGEST=$(aws ecr describe-images \
+            --repository-name $ECR_REPOSITORY \
+            --image-ids imageTag=${{ github.sha }} \
+            --query 'imageDetails[0].imageDigest' \
+            --output text)
+          cosign sign --yes --key env://COSIGN_PRIVATE_KEY "$REGISTRY/$ECR_REPOSITORY@$DIGEST"
+
+  deploy-and-verify:
+    name: 4. Wdrozenie na ECS Fargate i testy produkcyjne
+    needs: push-and-sign
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Konfiguracja poswiadczen AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Rolling update serwisu ECS Fargate
+        run: |
+          aws ecs update-service \
+            --cluster $ECS_CLUSTER \
+            --service $ECS_SERVICE \
+            --force-new-deployment
+
+          echo "Oczekiwanie na uruchomienie nowego kontenera i przejscie healthchecku ALB..."
+          aws ecs wait services-stable \
+            --cluster $ECS_CLUSTER \
+            --service $ECS_SERVICE
+
+      - name: Test systemowy i wydajnosciowy po wdrozeniu
+        run: |
+          echo "=== Test systemowy HTTPS ==="
+          curl -sf $APP_URL/zdrowie | grep -q "ok"
+          curl -sf $APP_URL/kierowcy | grep -q "\["
+
+          echo "=== Test wydajnosciowy (20 zapytan do /kierowcy) ==="
+          for i in $(seq 1 20); do
+            curl -sf -o /dev/null -w "Req $i: HTTP %{http_code} | Czas: %{time_total}s\n" $APP_URL/kierowcy
+          done

@@ -12,9 +12,11 @@ import Control.Monad.IO.Class (MonadIO (liftIO))
 import Crypto.Random (MonadRandom (getRandomBytes))
 import Data.Aeson
 import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy.Char8 qualified as BL8
-import Data.Char (intToDigit)
+import Data.Char (intToDigit, isSpace)
 import Data.Map qualified as M
+import Data.Maybe (fromMaybe)
 import Data.Password.Argon2
 import Data.Swagger (Swagger, ToSchema)
 import Data.Text qualified as T
@@ -26,13 +28,21 @@ import Servant
 import Servant.Swagger (toSwagger)
 import Servant.Swagger.UI (SwaggerSchemaUI, swaggerSchemaUIServer)
 import Types (WylogujReq)
+import System.Environment (lookupEnv)
 import System.Random (randomRIO)
+import Text.Read (readMaybe)
 import Cars (petlaKierowcy, inPolygon, cityQuad)
 import Data.Time.Clock (NominalDiffTime, UTCTime, diffUTCTime)
 import Data.Bool (Bool)
 import Data.Time (getCurrentTime)
-import Network.Wai (Middleware,remoteHost ,pathInfo ,responseLBS )
+import Network.Wai (Middleware,remoteHost ,pathInfo ,responseLBS ,requestHeaders )
 import Network.HTTP.Types (status429)
+import Control.Monad (when)
+import System.IO (hFlush, stdout)
+import Network.Wai (Middleware, remoteHost, pathInfo, responseLBS, requestHeaders, requestMethod, responseStatus)
+import Network.HTTP.Types (status429, statusCode)
+
+
 
 import Database.Redis qualified as R
 import Distribution.Compat.Prelude (Double)
@@ -64,11 +74,15 @@ main = do
   kierowcy <- wygeneruj_kierowcow kierowcy_wiersze 
   let map_kierowcow = M.fromList [(idKierowcy k,k) | k <- kierowcy ]
   mvkierowcy <- newMVar map_kierowcow 
-  redisConn <- R.connect  R.defaultConnectInfo {R.connectHost = "redis", R.connectPort = R.PortNumber 6379}
+  mRedisHost <- lookupEnv "REDIS_HOST"
+  mRedisPort <- lookupEnv "REDIS_PORT"
+  let redisHost = fromMaybe "redis" mRedisHost
+      redisPort = fromMaybe (6379 :: Int) (mRedisPort >>= readMaybe)
+  redisConn <- R.connect  R.defaultConnectInfo {R.connectHost = redisHost, R.connectPort = R.PortNumber (fromIntegral redisPort)}
   mvlimiter <- newMVar M.empty 
   mapM_ (\k -> forkIO (petlaKierowcy mvkierowcy (idKierowcy k))) map_kierowcow 
-  run 8080 (limiterIP mvlimiter (serve (Proxy :: Proxy FullAPI) (serwer redisConn przejazdy mvkierowcy pool)))
-
+  trustedProxy <- (== Just "true") <$> lookupEnv "TRUST_ALB_PROXY"
+  run 8080 (loggerMiddleware trustedProxy (limiterIP trustedProxy mvlimiter (serve (Proxy :: Proxy FullAPI) (serwer redisConn przejazdy mvkierowcy pool))))
 
 wygeneruj_kierowcow :: [Only Int] -> IO [Kierowca]
 wygeneruj_kierowcow [] = return []
@@ -112,15 +126,35 @@ sprawdzCooldown mv klucz prog czasokna = do
                       return True
                         
 
-limiterIP :: MVar (M.Map String (UTCTime,Int)) -> Middleware
-limiterIP mv app req respond =
+limiterIP :: Bool -> MVar (M.Map String (UTCTime,Int)) -> Middleware
+limiterIP trustedProxy mv app req respond =
  if pathInfo req `elem` [["login"], ["rejestracja"], ["wystawkomentarz"], ["zamowienie"]]
   then do 
-        let ip = takeWhile (/= ':') (show (remoteHost req))
+        let ip = case if trustedProxy then lookup "X-Forwarded-For" (requestHeaders req) else Nothing of
+                   Just xff -> BS8.unpack (BS8.dropWhile isSpace (last (BS8.split ',' xff)))
+                   Nothing  -> takeWhile (/= ':') (show (remoteHost req))
         dozwolone <- sprawdzCooldown mv ip 5 10
         if dozwolone
           then app req respond
           else respond (responseLBS status429 [] "Za duzo zapytan")
       else app req respond
-                        
-                     
+
+loggerMiddleware :: Bool -> Middleware
+loggerMiddleware trustedProxy app req respond = app req $ \res -> do
+  let code = statusCode (responseStatus res)
+      path = pathInfo req
+      ip = case if trustedProxy then lookup "X-Forwarded-For" (requestHeaders req) else Nothing of
+             Just xff -> BS8.unpack (BS8.dropWhile isSpace (last (BS8.split ',' xff)))
+             Nothing  -> takeWhile (/= ':') (show (remoteHost req))
+  when (code >= 400) $ do
+    teraz <- getCurrentTime
+    let tag
+          | path == ["login"] && code `elem` [400, 401, 403] = "AUTH_FAILED"
+          | code >= 500                                      = "APP_ERROR"
+          | otherwise                                        = "HTTP_ERROR"
+    putStrLn $ show teraz ++ " [" ++ tag ++ "] status=" ++ show code
+      ++ " method=" ++ BS8.unpack (requestMethod req)
+      ++ " path=/" ++ T.unpack (T.intercalate "/" path)
+      ++ " ip=" ++ ip
+    hFlush stdout
+  respond res
