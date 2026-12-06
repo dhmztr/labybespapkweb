@@ -5,15 +5,15 @@ import System.Exit (exitFailure, exitSuccess)
 
 main :: IO ()
 main = do
-  let poludnieWroclaw = (51.08, 17.03)
-  let polnocWroclaw = (51.15, 17.05)
-  let pozaMiastem = (52.2297, 21.0122)
-  if inPolygon cityQuad poludnieWroclaw
-    && inPolygon cityQuad polnocWroclaw
-    && not (inPolygon cityQuad pozaMiastem)
+  let southWroclaw = (51.08, 17.03)
+  let northWroclaw = (51.15, 17.05)
+  let outsideCity = (52.2297, 21.0122)
+  if inPolygon cityQuad southWroclaw
+    && inPolygon cityQuad northWroclaw
+    && not (inPolygon cityQuad outsideCity)
     then do
-      putStrLn "OK: testy jednostkowe inPolygon (granice Wroclawia) zaliczone."
+      putStrLn "OK: unit tests for inPolygon (Wroclaw city boundaries) passed."
       exitSuccess
     else do
-      putStrLn "BLAD: nieprawidlowa weryfikacja granic miasta!"
+      putStrLn "FAIL: invalid city boundary check!"
       exitFailure
