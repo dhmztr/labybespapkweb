@@ -34,6 +34,7 @@ jobs:
 
       - name: Validate pipeline with Policy-as-Code (OPA / Conftest)
         run: |
+          set -o pipefail
           docker run --rm -v "$PWD:/project" \
             openpolicyagent/conftest:latest test \
             /project/.github/workflows/cd.yml -p /project/policy | tee sast-reports/opa-policy-report.txt
