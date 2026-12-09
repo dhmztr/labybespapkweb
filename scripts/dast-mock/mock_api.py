@@ -93,7 +93,7 @@ class Handler(BaseHTTPRequestHandler):
             return False
         if count >= 5:
             return True
-        limiter[ip] = (start, count + 1)
+         limiter[ip] = (now, count + 1)
         return False
 
     def do_GET(self):
