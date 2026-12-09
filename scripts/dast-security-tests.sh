@@ -8,8 +8,9 @@ TARGET_URL="${1:-http://localhost:8080}"
 REPORT_FILE="${2:-dast-reports/custom-dast-report.txt}"
 # Rate limiter: 5 requests / 10 s per IP shared by /login, /rejestracja,
 # /wystawkomentarz and /zamowienie. Wait before every such call.
-RL_SLEEP="${DAST_RL_SLEEP:-2.1}"
+RL_BUDGET="${DAST_RL_BUDGET:-4}"
 RL_WINDOW="${DAST_RL_WINDOW:-10.5}"
+RL_USED="$RL_BUDGET"
 PASSWORD="BezpieczneHaslo123!"
 SQL_ERROR_RE='syntax error|sqlstate|postgres|unterminated'
 
@@ -31,7 +32,13 @@ pass() { PASSES=$((PASSES + 1)); log "  [PASS] $1"; }
 fail() { FAILURES=$((FAILURES + 1)); log "  [FAIL] $1"; }
 skip() { SKIPS=$((SKIPS + 1)); log "  [SKIP] $1"; }
 infra_error() { log "[INFRA] $1"; log "Przerwano: blad infrastruktury testowej, nie wynik bezpieczenstwa."; exit 2; }
-rl_wait() { sleep "$RL_SLEEP"; }
+rl_wait() {
+  if [ "$RL_USED" -ge "$RL_BUDGET" ]; then
+    sleep "$RL_WINDOW"
+    RL_USED=0
+  fi
+  RL_USED=$((RL_USED + 1))
+}
 
 # req METHOD PATH TOKEN [JSON_BODY]
 # TOKEN: "" = no Authorization header, otherwise "Bearer TOKEN" is sent.
@@ -301,6 +308,7 @@ fi
 log ""
 log "[6] Rate limiting (/login, 6 zadan bez przerwy)"
 sleep "$RL_WINDOW"
+RL_USED=0
 GOT_429=0
 CODES=""
 for _ in 1 2 3 4 5 6; do
