@@ -125,6 +125,16 @@ jobs:
             --severity CRITICAL,HIGH \
             unter-app:${{ github.sha }} | tee dast-reports/trivy-image-report.txt
 
+      - name: Block on fixable CRITICAL CVEs in container image (Trivy Image)
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:latest image \
+            --severity CRITICAL \
+            --ignore-unfixed \
+            --exit-code 1 \
+            unter-app:${{ github.sha }}
+
       - name: Run containerized test environment, integration tests, and DAST
         run: |
           cleanup() {
@@ -171,6 +181,18 @@ jobs:
           curl -sf http://localhost:8080/zdrowie | grep -q "ok"
           curl -sf http://localhost:8080/kierowcy | grep -q "\["
 
+          CI_EMAIL="ci-test@unter.pl"
+          TOKEN=$(curl -sf -X POST http://localhost:8080/rejestracja \
+            -H "Content-Type: application/json" \
+            -d "{\"email\":\"$CI_EMAIL\",\"haslo\":\"BezpieczneHaslo123!\"}" | jq -r '.token')
+          if [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
+            echo "Registration did not return a token"
+            exit 1
+          fi
+          curl -sf http://localhost:8080/ja \
+            -H "Authorization: Bearer $TOKEN" | grep -q "$CI_EMAIL"
+          echo "Integration tests passed"
+
           echo "=== DAST 1/2: Active SQLi, XSS, and IDOR checks ==="
           bash scripts/dast-security-tests.sh http://localhost:8080 dast-reports/custom-dast-report.txt
 
@@ -188,14 +210,36 @@ jobs:
           name: dast-and-image-reports
           path: dast-reports/
 
+      - name: Export tested image for release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          docker save unter-app:${{ github.sha }} | gzip > unter-app-image.tar.gz
+
+      - name: Upload tested image as artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unter-app-image
+          path: unter-app-image.tar.gz
+          retention-days: 1
+
   push-and-sign:
     name: 4. Push to ECR, Versioning & Cosign Signing
     needs: build-and-dast
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/cicd')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    concurrency:
+      group: production-release
+      cancel-in-progress: false
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Download tested image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: unter-app-image
+
+      - name: Load tested image
+        run: |
+          gunzip -c unter-app-image.tar.gz | docker load
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
@@ -208,15 +252,14 @@ jobs:
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Build, tag, and push image to Amazon ECR
+      - name: Tag and push tested image to Amazon ECR
         env:
           REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           VERSION_TAG: v1.0.${{ github.run_number }}
         run: |
-          docker build \
-            -t $REGISTRY/$ECR_REPOSITORY:${{ github.sha }} \
-            -t $REGISTRY/$ECR_REPOSITORY:$VERSION_TAG \
-            -t $REGISTRY/$ECR_REPOSITORY:latest .
+          docker tag unter-app:${{ github.sha }} $REGISTRY/$ECR_REPOSITORY:${{ github.sha }}
+          docker tag unter-app:${{ github.sha }} $REGISTRY/$ECR_REPOSITORY:$VERSION_TAG
+          docker tag unter-app:${{ github.sha }} $REGISTRY/$ECR_REPOSITORY:latest
           docker push $REGISTRY/$ECR_REPOSITORY:${{ github.sha }}
           docker push $REGISTRY/$ECR_REPOSITORY:$VERSION_TAG
           docker push $REGISTRY/$ECR_REPOSITORY:latest
@@ -240,8 +283,12 @@ jobs:
   deploy-and-verify:
     name: 5. Deploy to ECS Fargate & Post-Deploy Checks
     needs: push-and-sign
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/cicd')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: production-release
+      cancel-in-progress: false
     steps:
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
@@ -249,6 +296,40 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3.7.0
+
+      - name: Verify release digest and Cosign signature before deploy
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          DIGEST=$(aws ecr describe-images \
+            --repository-name $ECR_REPOSITORY \
+            --image-ids imageTag=${{ github.sha }} \
+            --query 'imageDetails[0].imageDigest' \
+            --output text)
+          LATEST_DIGEST=$(aws ecr describe-images \
+            --repository-name $ECR_REPOSITORY \
+            --image-ids imageTag=latest \
+            --query 'imageDetails[0].imageDigest' \
+            --output text)
+          echo "sha tag digest:    $DIGEST"
+          echo "latest tag digest: $LATEST_DIGEST"
+          if [ "$DIGEST" != "$LATEST_DIGEST" ]; then
+            echo "Tag 'latest' does not point to the image built from ${{ github.sha }}"
+            exit 1
+          fi
+
+          cosign public-key --key env://COSIGN_PRIVATE_KEY > cosign.pub
+          cosign verify --key cosign.pub "$REGISTRY/$ECR_REPOSITORY@$DIGEST"
 
       - name: Trigger ECS Fargate rolling update
         run: |
