@@ -1,0 +1,5 @@
+# Wymagany przegląd właściciela kodu (branch protection: "Require review from Code Owners").
+# Członkowie zespołu są na każdej ścieżce, aby PR autora mógł zatwierdzić inny właściciel.
+*            @dhmztr @Janys27pl @sieam12356
+/.github/    @dhmztr @Janys27pl @sieam12356
+/policy/     @dhmztr @Janys27pl @sieam12356
