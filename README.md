@@ -153,7 +153,9 @@ wstawione w locie wymagają restartu kontenera appki
 
 ## Kubernetes / Flux
 
-Manifesty w `k8s/` (namespace `unter`, sekrety zamiast plaintext haseł, PVC
+Manifesty w `k8s/` (namespace `unter`, sekrety `postgres-credentials` i
+`redis-credentials` tworzone ręcznie przez `kubectl create secret` — nie są
+przechowywane w repozytorium, komendy w nagłówku `k8s/cluster.yaml`; PVC
 dla Postgresa, hasło na Redisa, Flux `GitRepository`+`Kustomization`
 śledzące ten branch). CI (`.github/workflows/ci.yml`) buduje i pushuje obraz
 do GHCR z tagiem `github.sha` przy każdym pushu na `main`/`devops-test`.
