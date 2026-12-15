@@ -5,14 +5,17 @@ WORKDIR /unter-hs
 
 COPY . .
 
+# Wszystkie trzy kroki idą przez shell.nix, bo tylko on ma przypięty nixpkgs.
+# `nix-shell -p` siegnelby po <nixpkgs> z obrazu, czyli po ruchomy kanal.
 RUN cd frontend && \
-    nix-shell -p elmPackages.elm --run "elm make src/Main.elm --output=public/elm.js"
+    nix-shell ../shell.nix --run "elm make src/Main.elm --output=public/elm.js"
 
 RUN nix-shell shell.nix --run "ghc -O2 -threaded Main.hs -o unter-server"
 
 # zamkniecie bibliotek dynamicznych binarki (z nix store) do skopiowania osobno
-# ldd nie ma w golej powloce obrazu bazowego, stad nix-shell -p glibc
-RUN nix-shell -p glibc --run "ldd ./unter-server" | grep -oE '/nix/store/[^ )]+' | sort -u \
+# ldd nie ma w golej powloce obrazu bazowego; bierzemy je z przypietego shell.nix,
+# zeby bylo z tego samego glibc, z ktorym zlinkowana jest binarka
+RUN nix-shell shell.nix --run "ldd ./unter-server" | grep -oE '/nix/store/[^ )]+' | sort -u \
       | xargs -I{} nix-store --query --requisites {} \
       | sort -u > /closure.txt && \
     mkdir -p /out/unter-hs/frontend && \

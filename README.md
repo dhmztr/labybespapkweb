@@ -63,6 +63,13 @@ walidacji `4xx` zostają, bo są dla użytkownika, a nie o wnętrzu aplikacji.
 Przy nixie nie instalujesz niczego ręcznie, `shell.nix` ma wszystko poza
 Redisem — tego lokalnie (bez Dockera) nie masz, patrz sekcja Docker Compose.
 
+`shell.nix` przypina nixpkgs do konkretnego commita, nie do kanału, więc
+`nix-shell` daje to samo lokalnie i w obrazie builder. Bez tego ten sam commit
+potrafił przejść lokalnie i wywalić się na CI, bo kanał w `nixos/nix:latest`
+podrzucał inną wersję biblioteki (hedis 0.16 zmienił `del` z `[ByteString]` na
+`NonEmpty ByteString`). Podbicie pinu to jedna linia w `shell.nix` plus `sha256`
+z `nix-prefetch-url --unpack`, i wtedy build sprawdza się świadomie.
+
 ## Baza danych
 
 Schemat w repo: `migrations/001_init.sql` (`users`, `vehicles`, `rides`,
