@@ -63,12 +63,21 @@ walidacji `4xx` zostają, bo są dla użytkownika, a nie o wnętrzu aplikacji.
 Przy nixie nie instalujesz niczego ręcznie, `shell.nix` ma wszystko poza
 Redisem — tego lokalnie (bez Dockera) nie masz, patrz sekcja Docker Compose.
 
-`shell.nix` przypina nixpkgs do konkretnego commita, nie do kanału, więc
+`shell.nix` przypina nixpkgs do konkretnych commitów, nie do kanałów, więc
 `nix-shell` daje to samo lokalnie i w obrazie builder. Bez tego ten sam commit
 potrafił przejść lokalnie i wywalić się na CI, bo kanał w `nixos/nix:latest`
-podrzucał inną wersję biblioteki (hedis 0.16 zmienił `del` z `[ByteString]` na
-`NonEmpty ByteString`). Podbicie pinu to jedna linia w `shell.nix` plus `sha256`
-z `nix-prefetch-url --unpack`, i wtedy build sprawdza się świadomie.
+podrzucał inne wersje niż kanał lokalny.
+
+Piny są dwa, bo wymagane wersje nie współistnieją w jednej rewizji:
+
+* **toolchain Haskella** z `nixos-25.11` — GHC 9.10.3 i hedis 0.15.2. W hedisie
+  0.16 `del` zmienił typ z `[ByteString]` na `NonEmpty ByteString`, co wywracało
+  build na nowszym kanale
+* **kompilator Elma** z `nixpkgs-unstable` — `frontend/elm.json` wymaga 0.19.2,
+  a 25.11 ma jeszcze 0.19.1
+
+Podbicie pinu to zmiana URL-a i `sha256` z `nix-prefetch-url --unpack <url>`,
+więc aktualizacja toolchainu jest świadoma i ma build do sprawdzenia.
 
 ## Baza danych
 
