@@ -54,6 +54,14 @@ data KomentarzReq = KomentarzReq
 data JaOdpowiedz = JaOdpowiedz
     { mojemail :: String
     , przejadz :: Maybe String
+    , rola :: String
+    }
+    deriving (Show, Generic)
+data Uzytkownik = Uzytkownik
+    { uid :: Int
+    , uemail :: String
+    , urola :: String
+    , uutworzony :: String
     }
     deriving (Show, Generic)
 data WyswietlZamowieniaReq = WyswietlZamowieniaReq
@@ -90,5 +98,7 @@ instance FromJSON KomentarzReq
 instance ToSchema KomentarzReq
 instance ToJSON JaOdpowiedz
 instance ToSchema JaOdpowiedz
+instance ToJSON Uzytkownik
+instance ToSchema Uzytkownik
 instance ToJSON Przejazd
 instance ToSchema Przejazd

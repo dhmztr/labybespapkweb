@@ -114,6 +114,51 @@ jobs:
           test -n "$TOKEN" -a "$TOKEN" != "null"
           curl -sf http://localhost:8080/ja -H "Authorization: Bearer $TOKEN" | grep -q "ci-test@unter.pl"
 
+          echo "4) Naglowki bezpieczenstwa"
+          HEAD=$(curl -sfD - -o /dev/null http://localhost:8080/zdrowie)
+          echo "$HEAD" | grep -qi "^content-security-policy:.*frame-ancestors 'none'"
+          echo "$HEAD" | grep -qi "^x-frame-options: *DENY"
+          echo "$HEAD" | grep -qi "^x-content-type-options: *nosniff"
+          echo "$HEAD" | grep -qi "^strict-transport-security: *max-age="
+          echo "$HEAD" | grep -qi "^referrer-policy: *no-referrer"
+          echo "$HEAD" | grep -qiv "^server:" || (echo "naglowek Server wycieka wersje Warpa"; exit 1)
+
+          echo "5) Ciasteczko sesji ma HttpOnly i SameSite=Strict"
+          curl -sfD - -o /dev/null -X POST http://localhost:8080/login \
+            -H "content-type: application/json" \
+            -d '{"email":"ci-test@unter.pl","haslo":"BezpieczneHaslo123!"}' \
+            | grep -qi "^set-cookie: *sesja=.*HttpOnly.*SameSite=Strict"
+
+          echo "6) Polityka hasel odrzuca slabe haslo"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8080/rejestracja \
+            -H 'content-type: application/json' \
+            -d '{"email":"slabe@unter.pl","haslo":"haslo"}')" = "400"
+
+          echo "7) Dostep do /admin/uzytkownicy zablokowany dla roli client"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/admin/uzytkownicy \
+            -H "Authorization: Bearer $TOKEN")" = "403"
+
+          echo "8) Goly token bez prefiksu Bearer dostaje 401"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/ja \
+            -H "Authorization: $TOKEN")" = "401"
+
+          # Kroki 3-7 zuzyly 4 z 5 zadan w oknie limitera (wspolny licznik dla
+          # /login, /rejestracja i /admin/*). Czekamy na wygasniecie okna, zeby
+          # kolejny test liczyl od zera.
+          sleep 11
+
+          echo "9) Rate limiting na /login (6. zadanie = 429)"
+          for i in $(seq 1 5); do
+            curl -s -o /dev/null -X POST http://localhost:8080/login \
+              -H "content-type: application/json" -d '{"email":"x@y.pl","haslo":"ZleHaslo123!"}'
+          done
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8080/login \
+            -H 'content-type: application/json' -d '{"email":"x@y.pl","haslo":"ZleHaslo123!"}')" = "429"
+
+          echo "10) Proby logowania sa w logach aplikacji"
+          docker logs test-app 2>&1 | grep -q "LOGIN_FAILED"
+          docker logs test-app 2>&1 | grep -q "AUTH_OK"
+
           docker rm -f test-app test-postgres test-redis
           docker network rm unter-test-net
           trap - EXIT

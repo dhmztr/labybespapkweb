@@ -73,12 +73,15 @@ petlaKierowcy mv idK = do
 
 
 
-znajdzKierowce :: (Double,Double) -> Int -> [Kierowca] -> Kierowca 
-znajdzKierowce (latpas,longpas) wymagane_miejsca kierowcy = do
-                                            let dostepni_kierowcy = filter (\x -> (wolne_miejsca x >= wymagane_miejsca && cel x == Nothing ) ) kierowcy 
-                                            let odleglosci = map (\x -> (x,(odleglosc (latpas, longpas) x))) dostepni_kierowcy 
-                                            let (kierowca, dystans) = minimumBy (compare `on `snd ) odleglosci 
-                                            kierowca 
+-- | Nothing, gdy zaden wolny kierowca nie ma dosc miejsc. Wczesniej minimumBy
+-- dostawal pusta liste i wywracal watek handlera.
+znajdzKierowce :: (Double,Double) -> Int -> [Kierowca] -> Maybe Kierowca
+znajdzKierowce (latpas,longpas) wymagane_miejsca kierowcy =
+    case filter (\x -> wolne_miejsca x >= wymagane_miejsca && cel x == Nothing) kierowcy of
+        [] -> Nothing
+        dostepni ->
+            let odleglosci = map (\x -> (x, odleglosc (latpas, longpas) x)) dostepni
+             in Just (fst (minimumBy (compare `on` snd) odleglosci))
 
 
 odleglosc:: (Double,Double) -> Kierowca -> Double
