@@ -47,6 +47,11 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD}
       REDIS_HOST: redis
       REDIS_PORT: "6379"
+      # Lokalnie stos stoi na http, a ciasteczka z flagą Secure przeglądarka
+      # odsyła wyłącznie po TLS. Na produkcji tej zmiennej się NIE ustawia.
+      COOKIE_SECURE: "false"
+      # Pieprz do haseł; pusty = hashe liczone jak przed wdrożeniem pieprzu.
+      PASSWORD_PEPPER: ${PASSWORD_PEPPER:-}
     depends_on:
       postgres:
         condition: service_healthy
