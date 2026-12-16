@@ -6,6 +6,12 @@ module Security where
 
 import Control.Concurrent.MVar (MVar, modifyMVar)
 import Control.Monad (when)
+import Data.Aeson (encode, object, (.=))
+import Data.ByteString.Builder (toLazyByteString)
+import Data.ByteString.Lazy qualified as BL
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.Text.Encoding qualified as TE
+import Data.Text.Encoding.Error (lenientDecode)
 import Crypto.Hash (Digest, SHA256)
 import Crypto.MAC.HMAC (hmac, hmacGetDigest)
 import Data.ByteString qualified as BS
@@ -15,7 +21,7 @@ import Data.List (isPrefixOf)
 import Data.Map qualified as M
 import Data.Text qualified as T
 import Data.Time.Clock (NominalDiffTime, UTCTime, diffUTCTime, getCurrentTime)
-import Network.HTTP.Types (Header, hContentType, methodOptions, status204, status429, statusCode)
+import Network.HTTP.Types (Header, hContentLength, hContentType, methodOptions, status204, status429, statusCode)
 import Network.Wai
 import System.IO (hFlush, stdout)
 
@@ -33,14 +39,15 @@ cspAplikacji =
     "; "
     [ "default-src 'none'"
     , "script-src 'self' https://cdn.jsdelivr.net 'sha256-rKysTGrKwLhBzc5y1fzxZXLQRl2N7cxLoDOjp1dRmo8='"
-    , "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com"
-    , "font-src https://fonts.gstatic.com"
+    , "style-src 'self'"
+    , "font-src 'self'"
     , "img-src 'self' data: blob: https://server.arcgisonline.com"
     , "connect-src 'self'"
     , "object-src 'none'"
     , "base-uri 'none'"
     , "form-action 'self'"
     , "frame-ancestors 'none'"
+    , "upgrade-insecure-requests"
     ]
 
 -- | Swagger UI bootstrapuje się skryptem i stylem inline, więc polityka
@@ -132,9 +139,33 @@ maskujBledy app req respond = app req $ \res ->
             (("Content-Type", "application/json") : zachowane res)
             "{\"blad\":\"Blad serwera\"}"
         )
-    else respond res
+    else
+      if statusCode (responseStatus res) >= 400
+        then jsonujBlad res >>= respond
+        else respond res
   where
     zachowane res = filter (\(n, _) -> n /= hContentType) (responseHeaders res)
+
+-- | Błędy 4xx wychodzą z handlerów jako zwykły tekst; owijamy je w {"blad": "..."}, żeby
+-- wszystkie błędy API (4xx, 5xx, 429) miały ten sam kształt. Odpowiedzi już w JSON-ie zostają bez zmian.
+jsonujBlad :: Response -> IO Response
+jsonujBlad res
+  | jestJson = pure res
+  | otherwise = do
+      tresc <- zbierzCialo res
+      let blad = TE.decodeUtf8With lenientDecode (BL.toStrict tresc)
+          reszta = filter (\(n, _) -> n /= hContentType && n /= hContentLength) (responseHeaders res)
+      pure (responseLBS (responseStatus res) (("Content-Type", "application/json") : reszta) (encode (object ["blad" .= blad])))
+  where
+    jestJson = maybe False (BS.isPrefixOf "application/json") (lookup hContentType (responseHeaders res))
+
+zbierzCialo :: Response -> IO BL.ByteString
+zbierzCialo res = do
+  let (_, _, withBody) = responseToStream res
+  withBody $ \strumien -> do
+    ref <- newIORef mempty
+    strumien (\b -> modifyIORef' ref (<> b)) (pure ())
+    toLazyByteString <$> readIORef ref
 
 -- ---------------------------------------------------------------------------
 -- 1h. Polityka haseł i pieprz

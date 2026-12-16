@@ -27,6 +27,10 @@ elm-stuff/
 !frontend/public/app.js
 !frontend/public/img/
 !frontend/public/img/*.jpg
+!frontend/public/stil.css
+!frontend/public/scena.css
+!frontend/public/fonts/
+!frontend/public/fonts/*.woff2
 
 # Terraform
 !*.tf

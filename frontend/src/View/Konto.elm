@@ -1,11 +1,11 @@
 module View.Konto exposing (..)
 
 import Html exposing (Html, button, div, form, h2, input, label, p, section, text)
-import Html.Attributes exposing (attribute, autocomplete, class, classList, disabled, for, id, required, type_, value)
+import Html.Attributes exposing (attribute, autocomplete, class, classList, disabled, for, id, maxlength, required, type_, value)
 import Html.Events exposing (onClick, onInput, onSubmit)
 import Types exposing (..)
 import Format exposing (wejscie)
-import Bledy exposing (minDlugoscHasla)
+import Bledy exposing (maxDlugoscEmaila, maxDlugoscHasla, minDlugoscHasla)
 
 
 sekcjaKonto : Model -> Html Msg
@@ -57,6 +57,7 @@ panelKonta model =
             , autocomplete True
             , attribute "autocomplete" "email"
             , required True
+            , maxlength maxDlugoscEmaila
             , value model.email
             , onInput WpisanoEmail
             ]
@@ -68,6 +69,7 @@ panelKonta model =
             , attribute "autocomplete" (napis "current-password" "new-password")
             , required True
             , attribute "minlength" (napis "" (String.fromInt minDlugoscHasla))
+            , maxlength maxDlugoscHasla
             , value model.haslo
             , onInput WpisanoHaslo
             ]
@@ -75,13 +77,14 @@ panelKonta model =
          ]
             ++ (if rejestracja then
                     [ p [ class "podpowiedz" ]
-                        [ text ("Hasło: minimum " ++ String.fromInt minDlugoscHasla ++ " znaków.") ]
+                        [ text ("Hasło: minimum " ++ String.fromInt minDlugoscHasla ++ " znaków, w tym mała litera, wielka litera, cyfra i znak specjalny.") ]
                     , label [ for "powtorz" ] [ text "Powtórz hasło" ]
                     , input
                         [ id "powtorz"
                         , type_ "password"
                         , attribute "autocomplete" "new-password"
                         , required True
+                        , maxlength maxDlugoscHasla
                         , value model.powtorz
                         , onInput WpisanoPowtorz
                         ]

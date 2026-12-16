@@ -235,15 +235,28 @@ function zwolnij(obiekt) {
 class Scena3D extends HTMLElement {
   connectedCallback() {
     const cien = this.shadowRoot || this.attachShadow({ mode: "open" });
-    cien.innerHTML =
-      "<style>:host{display:block;position:relative;overflow:hidden}" +
-      "canvas{display:block;width:100%;height:100%;outline:none}</style>";
+    // CSP zabrania inline <style>, więc style shadow DOM idą przez constructable stylesheet
+    // (replaceSync nie podlega style-src), a starsze przeglądarki dostają <link> do pliku z tym samym CSS.
+    const CSS_SCENY =
+      ":host{display:block;position:relative;overflow:hidden}" +
+      "canvas{display:block;width:100%;height:100%;outline:none}";
+    cien.innerHTML = "";
+    if ("adoptedStyleSheets" in Document.prototype && "replaceSync" in CSSStyleSheet.prototype) {
+      const arkusz = new CSSStyleSheet();
+      arkusz.replaceSync(CSS_SCENY);
+      cien.adoptedStyleSheets = [arkusz];
+    } else {
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = "scena.css";
+      cien.appendChild(link);
+    }
     let renderer;
     try {
       renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
     } catch (e) {
       // bez WebGL pokazujemy to, co Elm wstawił do środka (płaską mapę)
-      cien.innerHTML += "<slot></slot>";
+      cien.appendChild(document.createElement("slot"));
       return;
     }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));

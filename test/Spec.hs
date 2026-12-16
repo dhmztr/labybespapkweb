@@ -208,6 +208,7 @@ testMaskowania = do
         , ("maskowanie: nazwa tabeli nie wychodzi do klienta", not ("users" `zawiera` cialoP))
         , ("maskowanie: klient dostaje ogolny komunikat", "Blad serwera" `zawiera` cialoP)
         , ("maskowanie: komunikat walidacji 400 zachowany", "Niepoprawny email" `zawiera` cialoW)
+        , ("maskowanie: blad 4xx owiniety w JSON {\"blad\":...}", "{\"blad\":\"Niepoprawny email\"}" `zawiera` cialoW)
         ]
 
 -- 2e ---------------------------------------------------------------------

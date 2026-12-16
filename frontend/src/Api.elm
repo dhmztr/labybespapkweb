@@ -21,7 +21,8 @@ zarejestruj =
     wyslijPoswiadczenia "/rejestracja" OdpowiedzRejestracja
 
 
-{-| /login i /rejestracja przyjmują ten sam JSON i odpowiadają tym samym tokenem
+{-| /login i /rejestracja przyjmują ten sam JSON. Sesję niesie ciasteczko HttpOnly ustawiane przez backend,
+dlatego token z odpowiedzi celowo odrzucamy (D.succeed ""): JS nigdy go nie przechowuje.
 -}
 wyslijPoswiadczenia : String -> (Result Http.Error String -> Msg) -> String -> String -> Cmd Msg
 wyslijPoswiadczenia url naOdpowiedz email haslo =
@@ -34,7 +35,7 @@ wyslijPoswiadczenia url naOdpowiedz email haslo =
                     , ( "haslo", E.string haslo )
                     ]
                 )
-        , expect = Http.expectJson naOdpowiedz (D.field "token" D.string)
+        , expect = Http.expectJson naOdpowiedz (D.succeed "")
         }
 
 
@@ -42,7 +43,7 @@ pobierzJa : String -> Cmd Msg
 pobierzJa token =
     Http.request
         { method = "GET"
-        , headers = [ naglowekBearer token ]
+        , headers = naglowekBearer token
         , url = "/ja"
         , body = Http.emptyBody
         , expect = Http.expectJson (OdpowiedzJa token) jaDekoder
@@ -55,7 +56,7 @@ przywroc : String -> Cmd Msg
 przywroc token =
     Http.request
         { method = "GET"
-        , headers = [ naglowekBearer token ]
+        , headers = naglowekBearer token
         , url = "/ja"
         , body = Http.emptyBody
         , expect = Http.expectJson (OdpowiedzPrzywrocenie token) jaDekoder
@@ -70,7 +71,7 @@ pobierzStan : String -> Int -> Cmd Msg
 pobierzStan token wersja =
     Http.request
         { method = "GET"
-        , headers = [ naglowekBearer token ]
+        , headers = naglowekBearer token
         , url = "/ja"
         , body = Http.emptyBody
         , expect = Http.expectJson (OdpowiedzStanu wersja) jaDekoder
@@ -81,16 +82,17 @@ pobierzStan token wersja =
 
 jaDekoder : D.Decoder Ja
 jaDekoder =
-    D.map2 Ja
+    D.map3 Ja
         (D.field "mojemail" D.string)
         (D.field "przejadz" (D.nullable D.string))
+        (D.oneOf [ D.field "rola" D.string, D.succeed "client" ])
 
 
 wylogujNaSerwerze : String -> Cmd Msg
 wylogujNaSerwerze token =
     Http.request
         { method = "POST"
-        , headers = [ naglowekBearer token ]
+        , headers = naglowekBearer token
         , url = "/wyloguj"
         , body = Http.emptyBody
         , expect = Http.expectWhatever OdpowiedzWyloguj
@@ -113,7 +115,7 @@ zamow : String -> Float -> Float -> Float -> Float -> Int -> Cmd Msg
 zamow token startLat startLon celLat celLon ileMiejsc =
     Http.request
         { method = "POST"
-        , headers = [ naglowekBearer token ]
+        , headers = naglowekBearer token
         , url = "/zamowienie"
         , body =
             Http.jsonBody
@@ -135,7 +137,7 @@ pobierzPrzejazdy : String -> Cmd Msg
 pobierzPrzejazdy token =
     Http.request
         { method = "GET"
-        , headers = [ naglowekBearer token ]
+        , headers = naglowekBearer token
         , url = "/mojeprzejazdy"
         , body = Http.emptyBody
         , expect = Http.expectJson OdpowiedzPrzejazdy (D.list przejazdDekoder)
@@ -150,7 +152,7 @@ pobierzKomentarze : String -> String -> Cmd Msg
 pobierzKomentarze token id =
     Http.request
         { method = "POST"
-        , headers = [ naglowekBearer token ]
+        , headers = naglowekBearer token
         , url = "/komentarze"
         , body = Http.jsonBody (E.object [ ( "reqidkier", E.string id ) ])
         , expect = Http.expectJson (OdpowiedzKomentarze id) (D.list komentarzDekoder)
@@ -166,7 +168,7 @@ wystawKomentarz : String -> String -> Float -> String -> Cmd Msg
 wystawKomentarz token id ocena tresc =
     Http.request
         { method = "POST"
-        , headers = [ naglowekBearer token ]
+        , headers = naglowekBearer token
         , url = "/wystawkomentarz"
         , body =
             Http.jsonBody
@@ -182,6 +184,30 @@ wystawKomentarz token id ocena tresc =
         , timeout = Nothing
         , tracker = Nothing
         }
+
+
+{-| tylko dla roli "admin"; inni dostaną 403, a UI w ogóle nie pokazuje tej zakładki
+-}
+pobierzUzytkownikow : String -> Cmd Msg
+pobierzUzytkownikow token =
+    Http.request
+        { method = "GET"
+        , headers = naglowekBearer token
+        , url = "/admin/uzytkownicy"
+        , body = Http.emptyBody
+        , expect = Http.expectJson OdpowiedzAdmin (D.list uzytkownikDekoder)
+        , timeout = Nothing
+        , tracker = Nothing
+        }
+
+
+uzytkownikDekoder : D.Decoder Uzytkownik
+uzytkownikDekoder =
+    D.map4 Uzytkownik
+        (D.field "uid" D.int)
+        (D.field "uemail" D.string)
+        (D.field "urola" D.string)
+        (D.field "uutworzony" D.string)
 
 
 kierowcaDekoder : D.Decoder Kierowca
@@ -220,8 +246,13 @@ komentarzDekoder =
         (D.field "tresc" D.string)
 
 
-{-| backend (wszystko poza /login i /rejestracja) wymaga prefiksu "Bearer "
+{-| uwierzytelnienie idzie ciasteczkiem sesji (HttpOnly, SameSite=Strict), które przeglądarka dołącza sama;
+nagłówek Bearer wysyłamy tylko wtedy, gdy ktoś przekazał niepusty token
 -}
-naglowekBearer : String -> Http.Header
+naglowekBearer : String -> List Http.Header
 naglowekBearer token =
-    Http.header "Authorization" ("Bearer " ++ token)
+    if String.isEmpty token then
+        []
+
+    else
+        [ Http.header "Authorization" ("Bearer " ++ token) ]
