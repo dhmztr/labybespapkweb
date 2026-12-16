@@ -48,15 +48,36 @@ type alias Sesja =
     , zakonczony : Maybe String
     , wersja : Int
     , historia : Historia
+    , rola : String
+    , admin : Admin
     }
 
 
-{-| odpowiedź /ja: e-mail i id auta, jeśli użytkownik ma teraz aktywny przejazd
+{-| odpowiedź /ja: e-mail, id auta (jeśli użytkownik ma teraz aktywny przejazd) i rola z backendu
 -}
 type alias Ja =
     { email : String
     , przejazd : Maybe String
+    , rola : String
     }
+
+
+{-| wiersz z /admin/uzytkownicy; backend sam pilnuje, że dostaje je tylko rola "admin"
+-}
+type alias Uzytkownik =
+    { id : Int
+    , email : String
+    , rola : String
+    , utworzony : String
+    }
+
+
+type Admin
+    = AdminPusty
+    | AdminLaduje
+    | AdminGotowy (List Uzytkownik)
+    | AdminBrakDostepu
+    | AdminBlad
 
 
 type Strona
@@ -64,6 +85,7 @@ type Strona
     | StronaZamowienie
     | StronaPrzejazdy
     | StronaKomentarze
+    | StronaAdmin
 
 
 {-| cel to punkt, do którego auto jedzie teraz; celKoncowy jest ustawiony tylko wtedy,
@@ -215,6 +237,8 @@ type Msg
     | WpisanoTresc String
     | WystawKomentarz
     | OdpowiedzWystawienia (Result Http.Error ())
+      -- panel administratora
+    | OdpowiedzAdmin (Result Http.Error (List Uzytkownik))
 
 
 

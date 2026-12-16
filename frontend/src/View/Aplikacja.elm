@@ -13,6 +13,7 @@ import View.Auta exposing (widokAut, znajdzAuto)
 import View.Zamowienie exposing (punktyZamowienia, widokZamowienia)
 import View.Przejazdy exposing (widokPrzejazdow)
 import View.Opinie exposing (widokOpinii)
+import View.Admin exposing (widokAdmina)
 
 
 -- aplikacja po zalogowaniu
@@ -24,11 +25,18 @@ widokAplikacji flota s =
         [ header [ class "app__pasek" ]
             [ span [ class "znak znak--app" ] [ text "unter" ]
             , nav [ class "app__zakladki", attribute "aria-label" "Aplikacja" ]
-                [ zakladka s StronaAuta "Auta"
-                , zakladka s StronaZamowienie "Zamów"
-                , zakladka s StronaPrzejazdy "Przejazdy"
-                , zakladka s StronaKomentarze "Opinie"
-                ]
+                ([ zakladka s StronaAuta "Auta"
+                 , zakladka s StronaZamowienie "Zamów"
+                 , zakladka s StronaPrzejazdy "Przejazdy"
+                 , zakladka s StronaKomentarze "Opinie"
+                 ]
+                    ++ (if s.rola == "admin" then
+                            [ zakladka s StronaAdmin "Admin" ]
+
+                        else
+                            []
+                       )
+                )
             , div [ class "app__konto" ]
                 [ span [ class "app__email" ] [ text s.email ]
                 , button [ type_ "button", class "przycisk-tekst", onClick Wyloguj ] [ text "Wyloguj" ]
@@ -49,6 +57,9 @@ widokAplikacji flota s =
 
                             StronaKomentarze ->
                                 widokOpinii flota s
+
+                            StronaAdmin ->
+                                widokAdmina s
                        )
                 )
             , mapa3d flota s
@@ -171,6 +182,9 @@ mapa3d flota s =
 
                 StronaKomentarze ->
                     s.kom.wybrany
+
+                StronaAdmin ->
+                    Nothing
     in
     node "unter-miasto"
         [ class "app__mapa"

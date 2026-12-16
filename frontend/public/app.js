@@ -1,15 +1,67 @@
-var KLUCZ = "token";
+// Ochrona przed clickjackingiem (X-Frame-Options/frame-ancestors ustawia serwer; to zabezpieczenie dodatkowe):
+// jeśli strona została osadzona w cudzej ramce, nie pokazujemy aplikacji.
+if (window.top !== window.self) {
+  document.documentElement.textContent = "";
+  try { window.top.location = window.self.location; } catch (e) {}
+  throw new Error("Osadzanie w ramce jest zablokowane.");
+}
+
+// Sesja siedzi w ciasteczku HttpOnly + SameSite=Strict ustawianym przez backend (Max-Age 1 h), więc JS
+// nie widzi tokenu. W sessionStorage trzymamy wyłącznie znacznik "mogła być sesja" z czasem logowania,
+// żeby nie pytać /ja (i nie zbierać 401) przy każdej wizycie anonimowego użytkownika.
+// Dodatkowo front wylogowuje po BEZCZYNNOSC; prawdziwe wygaszanie egzekwuje backend (401).
+var KLUCZ_SESJI = "sesjaCzas";
 var KLUCZ_OCEN = "doOceny";
-var zapamietany = null;
+var MAKS_SESJA = 60 * 60 * 1000; // tyle co Max-Age ciasteczka
+var BEZCZYNNOSC = 15 * 60 * 1000;
+var maSesje = false;
 var oceny = {};
-try { zapamietany = localStorage.getItem(KLUCZ); } catch (e) {}
-try { oceny = JSON.parse(localStorage.getItem(KLUCZ_OCEN)) || {}; } catch (e) {}
-var app = Elm.Main.init({ node: document.getElementById("app"), flags: { token: zapamietany, oceny: oceny } });
-app.ports.zapiszToken.subscribe(function (token) {
-  try { localStorage.setItem(KLUCZ, token); } catch (e) {}
+
+function wyczyscSesje() {
+  try { sessionStorage.removeItem(KLUCZ_SESJI); } catch (e) {}
+}
+// sprzątanie po starych wersjach, które trzymały token w JS
+try { localStorage.removeItem("token"); sessionStorage.removeItem("token"); sessionStorage.removeItem("tokenCzas"); } catch (e) {}
+try {
+  var czas = Number(sessionStorage.getItem(KLUCZ_SESJI));
+  if (czas && Date.now() - czas < MAKS_SESJA) maSesje = true;
+  else wyczyscSesje();
+} catch (e) {}
+try {
+  var surowe = JSON.parse(localStorage.getItem(KLUCZ_OCEN));
+  // tylko { tekst: [teksty] }; wszystko inne odrzucamy
+  if (surowe && typeof surowe === "object" && !Array.isArray(surowe)) {
+    Object.keys(surowe).forEach(function (k) {
+      if (Array.isArray(surowe[k]) && surowe[k].every(function (x) { return typeof x === "string"; })) oceny[k] = surowe[k];
+    });
+  }
+} catch (e) {}
+var app = Elm.Main.init({ node: document.getElementById("app"), flags: { sesja: maSesje, oceny: oceny } });
+
+// automatyczne wylogowanie po bezczynności: unieważniamy sesję na serwerze (kasuje też ciasteczko)
+(function () {
+  var licznik = null;
+  function wyloguj() {
+    var ma = false;
+    try { ma = !!sessionStorage.getItem(KLUCZ_SESJI); } catch (e) {}
+    if (!ma) return;
+    wyczyscSesje();
+    fetch("/wyloguj", { method: "POST", credentials: "same-origin" })
+      .catch(function () {})
+      .then(function () { location.reload(); });
+  }
+  function odnow() { clearTimeout(licznik); licznik = setTimeout(wyloguj, BEZCZYNNOSC); }
+  ["pointerdown", "keydown", "touchstart", "scroll"].forEach(function (z) {
+    addEventListener(z, odnow, { passive: true });
+  });
+  odnow();
+})();
+
+app.ports.zapiszToken.subscribe(function () {
+  try { sessionStorage.setItem(KLUCZ_SESJI, String(Date.now())); } catch (e) {}
 });
 app.ports.usunToken.subscribe(function () {
-  try { localStorage.removeItem(KLUCZ); } catch (e) {}
+  wyczyscSesje();
 });
 // auta do oceny, per e-mail: pozwolenie na opinię przeżywa odświeżenie strony
 app.ports.zapiszOceny.subscribe(function (mapa) {

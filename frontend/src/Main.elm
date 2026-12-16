@@ -13,14 +13,16 @@ import Task
 import Time
 import Types exposing (..)
 import Format exposing (aut, numerAuta, parsuj, zaokr4)
-import Bledy exposing (opisBledu, opisBleduOpinii, opisBleduRejestracji, opisBleduZamowienia, sprawdzRejestracje)
-import Api exposing (pobierzJa, pobierzKierowcow, pobierzKomentarze, pobierzPrzejazdy, pobierzStan, przywroc, wylogujNaSerwerze, wystawKomentarz, zaloguj, zamow, zarejestruj)
+import Bledy exposing (opisBledu, opisBleduOpinii, opisBleduRejestracji, opisBleduZamowienia, maxDlugoscOpinii, sprawdzLogowanie, sprawdzRejestracje, sprawdzZamowienie)
+import Api exposing (pobierzJa, pobierzKierowcow, pobierzKomentarze, pobierzPrzejazdy, pobierzStan, pobierzUzytkownikow, przywroc, wylogujNaSerwerze, wystawKomentarz, zaloguj, zamow, zarejestruj)
 import View.Strona exposing (stronaGlowna)
 import View.Aplikacja exposing (widokAplikacji)
 
 
 
-port zapiszToken : String -> Cmd msg
+{-| zapisuje tylko znacznik "jest sesja" (bez tokenu): sam token siedzi w ciasteczku HttpOnly
+-}
+port zapiszToken : () -> Cmd msg
 
 
 port usunToken : () -> Cmd msg
@@ -31,7 +33,7 @@ port usunToken : () -> Cmd msg
 port zapiszOceny : E.Value -> Cmd msg
 
 
-{-| flagi: { token: zapamiętany token albo null, oceny: to, co zapisał port zapiszOceny }
+{-| flagi: { sesja: czy próbować przywrócić sesję z ciasteczka, oceny: to, co zapisał port zapiszOceny }
 -}
 main : Program D.Value Model Msg
 main =
@@ -96,6 +98,8 @@ nowaSesja model token ja =
     , zakonczony = Nothing
     , wersja = 0
     , historia = HistoriaPusta
+    , rola = ja.rola
+    , admin = AdminPusty
     }
 
 
@@ -115,8 +119,8 @@ poczatek =
 init : D.Value -> ( Model, Cmd Msg )
 init flagi =
     let
-        zapamietany =
-            Result.withDefault Nothing (D.decodeValue (D.field "token" (D.nullable D.string)) flagi)
+        maSesje =
+            Result.withDefault False (D.decodeValue (D.field "sesja" D.bool) flagi)
 
         oceny =
             Result.withDefault Dict.empty (D.decodeValue (D.field "oceny" (D.dict (D.list D.string))) flagi)
@@ -124,13 +128,12 @@ init flagi =
         model =
             { poczatek | oceny = oceny }
     in
-    case zapamietany of
-        Just token ->
-            -- sesja z poprzedniej wizyty: sprawdzamy u backendu, czy token nadal działa
-            ( { model | stan = Sprawdzanie }, Cmd.batch [ przywroc token, pobierzKierowcow ] )
+    if maSesje then
+        -- sesja z poprzedniej wizyty: backend sprawdza ciasteczko, my tylko pytamy /ja
+        ( { model | stan = Sprawdzanie }, Cmd.batch [ przywroc "", pobierzKierowcow ] )
 
-        Nothing ->
-            ( model, pobierzKierowcow )
+    else
+        ( model, pobierzKierowcow )
 
 
 {-| wraca do strony głównej, ale zostawia flotę i to, co ktoś wpisał w pytanie
@@ -190,32 +193,43 @@ przetworz msg model =
             )
 
         Zaloguj ->
-            ( { model | stan = Wysylanie }, zaloguj model.email model.haslo )
+            case ( model.stan, sprawdzLogowanie (String.trim model.email) model.haslo ) of
+                ( Wysylanie, _ ) ->
+                    ( model, Cmd.none )
 
-        Zarejestruj ->
-            case sprawdzRejestracje model.email model.haslo model.powtorz of
-                Just problem ->
+                ( _, Just problem ) ->
                     ( { model | stan = Formularz (Just problem) }, Cmd.none )
 
-                Nothing ->
-                    ( { model | stan = Wysylanie }, zarejestruj model.email model.haslo )
+                ( _, Nothing ) ->
+                    ( { model | email = String.trim model.email, stan = Wysylanie }, zaloguj (String.trim model.email) model.haslo )
 
-        OdpowiedzLogin (Ok token) ->
-            ( model, pobierzJa token )
+        Zarejestruj ->
+            case ( model.stan, sprawdzRejestracje (String.trim model.email) model.haslo model.powtorz ) of
+                ( Wysylanie, _ ) ->
+                    ( model, Cmd.none )
+
+                ( _, Just problem ) ->
+                    ( { model | stan = Formularz (Just problem) }, Cmd.none )
+
+                ( _, Nothing ) ->
+                    ( { model | email = String.trim model.email, stan = Wysylanie }, zarejestruj (String.trim model.email) model.haslo )
+
+        OdpowiedzLogin (Ok _) ->
+            ( model, pobierzJa "" )
 
         OdpowiedzLogin (Err blad) ->
             ( { model | stan = Formularz (Just (opisBledu blad)) }, Cmd.none )
 
-        OdpowiedzRejestracja (Ok token) ->
-            -- backend po rejestracji od razu zwraca token, więc logujemy jak po /login
-            ( model, pobierzJa token )
+        OdpowiedzRejestracja (Ok _) ->
+            -- backend po rejestracji od razu ustawia ciasteczko sesji, więc logujemy jak po /login
+            ( model, pobierzJa "" )
 
         OdpowiedzRejestracja (Err blad) ->
             ( { model | stan = Formularz (Just (opisBleduRejestracji blad)) }, Cmd.none )
 
         OdpowiedzJa token (Ok ja) ->
             ( { model | haslo = "", powtorz = "", stan = Zalogowany (nowaSesja model token ja) }
-            , Cmd.batch [ zapiszToken token, naGore ]
+            , Cmd.batch [ zapiszToken (), naGore ]
             )
 
         OdpowiedzJa _ (Err blad) ->
@@ -299,7 +313,14 @@ przetworz msg model =
         IdzDo strona ->
             zSesja
                 (\s ->
-                    if strona == StronaPrzejazdy then
+                    if strona == StronaAdmin && s.rola /= "admin" then
+                        -- zakładki admina nie ma w UI; to tylko dodatkowa bramka, prawdziwą jest 403 z backendu
+                        ( s, Cmd.none )
+
+                    else if strona == StronaAdmin then
+                        ( { s | strona = strona, admin = AdminLaduje }, pobierzUzytkownikow s.token )
+
+                    else if strona == StronaPrzejazdy then
                         -- historię pobieramy przy każdym wejściu w zakładkę, więc zawsze jest aktualna
                         ( { s | strona = strona, historia = HistoriaLaduje }, pobierzPrzejazdy s.token )
 
@@ -363,9 +384,14 @@ przetworz msg model =
                         z =
                             s.zam
                     in
-                    case Maybe.map5 (zamow s.token) (parsuj z.startLat) (parsuj z.startLon) (parsuj z.celLat) (parsuj z.celLon) (String.toInt z.miejsca) of
-                        Just cmd ->
-                            ( { s | zam = { z | stan = ZamWysylanie }, wersja = s.wersja + 1 }, cmd )
+                    case Maybe.map5 (\a b c d e -> ( a, b, c, d, e )) (parsuj z.startLat) (parsuj z.startLon) (parsuj z.celLat) (parsuj z.celLon) (String.toInt z.miejsca) of
+                        Just ( sLat, sLon, cLat, cLon, ile ) ->
+                            case sprawdzZamowienie sLat sLon cLat cLon ile of
+                                Nothing ->
+                                    ( { s | zam = { z | stan = ZamWysylanie }, wersja = s.wersja + 1 }, zamow s.token sLat sLon cLat cLon ile )
+
+                                Just problem ->
+                                    ( { s | zam = { z | stan = ZamPisanie (Just problem) } }, Cmd.none )
 
                         Nothing ->
                             ( { s | zam = { z | stan = ZamPisanie (Just "Podaj poprawne współrzędne albo kliknij na mapie.") } }, Cmd.none )
@@ -460,9 +486,15 @@ przetworz msg model =
                             else if String.trim k.tresc == "" then
                                 ( { s | kom = { k | blad = Just "Wpisz treść opinii.", info = Nothing } }, Cmd.none )
 
+                            else if String.length k.tresc > maxDlugoscOpinii then
+                                ( { s | kom = { k | blad = Just "Opinia jest za długa (maksymalnie 500 znaków).", info = Nothing } }, Cmd.none )
+
+                            else if k.wysylanie then
+                                ( s, Cmd.none )
+
                             else
                                 ( { s | kom = { k | wysylanie = True, blad = Nothing, info = Nothing } }
-                                , wystawKomentarz s.token id (Maybe.withDefault 5 (String.toFloat k.ocena)) k.tresc
+                                , wystawKomentarz s.token id (clamp 1 5 (Maybe.withDefault 5 (String.toFloat k.ocena))) (String.trim k.tresc)
                                 )
                 )
                 model
@@ -487,6 +519,24 @@ przetworz msg model =
                         Nothing ->
                             Cmd.none
                     )
+                )
+                model
+
+        OdpowiedzAdmin (Err (Http.BadStatus 401)) ->
+            sesjaWygasla model
+
+        OdpowiedzAdmin wynik ->
+            zSesja
+                (\s ->
+                    case wynik of
+                        Ok lista ->
+                            ( { s | admin = AdminGotowy lista }, Cmd.none )
+
+                        Err (Http.BadStatus 403) ->
+                            ( { s | admin = AdminBrakDostepu }, Cmd.none )
+
+                        Err _ ->
+                            ( { s | admin = AdminBlad }, Cmd.none )
                 )
                 model
 

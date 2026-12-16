@@ -12,7 +12,8 @@ import Crypto.Random (MonadRandom (getRandomBytes))
 import Data.Aeson
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy.Char8 qualified as BL8
-import Data.Char (intToDigit, isDigit)
+import Data.Char (intToDigit, isDigit, toLower)
+import Control.Monad (when)
 import Data.Map qualified as M
 import Data.Maybe (listToMaybe)
 import Data.Password.Argon2
@@ -68,7 +69,16 @@ passwordHash = PasswordHash "$argon2id$v=19$m=65536,t=2,p=1$PycdySns1NErahSML9ct
 -- token z nagłówka Bearer albo z ciasteczka HttpOnly, sprawdzony co do formatu,
 -- a potem odpytany w Redisie. 401 bez wyjaśnienia, które z tych kroków padło.
 uwierzytelnij :: Konfiguracja -> Maybe String -> Maybe String -> Handler String
-uwierzytelnij kfg naglowek ciastko =
+uwierzytelnij kfg naglowek ciastko = do
+    usermail <- uwierzytelnijBezOdswiezenia kfg naglowek ciastko
+    case wyciagnijToken naglowek ciastko of
+        Just token -> liftIO (odswiezToken (kRedis kfg) token)
+        Nothing -> return ()
+    return usermail
+
+-- | To samo bez przedłużania sesji; dla /ja, które front odpytuje w tle co 2 s.
+uwierzytelnijBezOdswiezenia :: Konfiguracja -> Maybe String -> Maybe String -> Handler String
+uwierzytelnijBezOdswiezenia kfg naglowek ciastko =
     case wyciagnijToken naglowek ciastko of
         Nothing -> throwError err401 {errBody = BL8.pack "Brak autoryzacji"}
         Just token -> do
@@ -188,6 +198,10 @@ rejestracja kfg user = do
                 throwError err500
 login :: Konfiguracja -> Poswiadczenia -> (Handler OdpowiedzZCiastkiem)
 login kfg user = do
+    proby <- liftIO (liczbaProb (kRedis kfg) (email user))
+    when (proby >= maxProbLogowania) $ do
+        liftIO (zalogujZdarzenie "LOGIN_LOCKED" ("email=" ++ email user))
+        throwError err429 {errBody = BL8.pack "Za duzo nieudanych prob logowania", errHeaders = [("Retry-After", "900")]}
     rows <- liftIO (withResource (kPool kfg) $ \conn -> do (query conn "SELECT password_hash FROM users WHERE email = ?" (Only (email user)) :: IO [Only T.Text]))
     let (hash, istnieje) = case rows of
             (Only h : _) -> ((PasswordHash h), True)
@@ -198,11 +212,13 @@ login kfg user = do
             wynik <- liftIO (zapiszToken (kRedis kfg) token (email user))
             if wynik
                 then do
+                    liftIO (zerujProby (kRedis kfg) (email user))
                     liftIO (zalogujZdarzenie "LOGIN_OK" ("email=" ++ email user))
                     return (addHeader (ciastkoSesji (kCookieSecure kfg) token) (Odpowiedz token))
             else
                 throwError err500
         else do
+            liftIO (zapiszNieudanaProbe (kRedis kfg) (email user))
             liftIO (zalogujZdarzenie "LOGIN_FAILED" ("email=" ++ email user))
             throwError err401 {errBody = BL8.pack "Bledny email lub haslo"}
 
@@ -210,7 +226,7 @@ zdrowie :: (Handler String)
 zdrowie = return "ok"
 ja :: Konfiguracja -> MVar (M.Map String String) -> MVar (M.Map String Kierowca) -> Maybe String -> Maybe String -> Handler JaOdpowiedz
 ja kfg mvprzejazdy mvkierowcy naglowek ciastko = do
-    mail <- uwierzytelnij kfg naglowek ciastko
+    mail <- uwierzytelnijBezOdswiezenia kfg naglowek ciastko
     mojarola <- pobierzRole kfg mail
     mapaprzejazdy <- liftIO (readMVar mvprzejazdy)
     case M.lookup mail mapaprzejazdy of
@@ -355,9 +371,50 @@ pobierzEmail redisConn token = do
           Right Nothing -> return Nothing
           Right (Just email) -> return (Just (BC8.unpack email))
 
+-- | Bezczynność, po której sesja wygasa; każde uwierzytelnione żądanie (poza /ja,
+-- które front odpytuje co 2 s) odnawia ten czas, więc aktywny użytkownik nie jest wylogowywany.
+ttlSesji :: Integer
+ttlSesji = 1800
+
+odswiezToken :: R.Connection -> String -> IO ()
+odswiezToken redisConn token = do
+        _ <- (R.runRedis redisConn (R.expire (BC8.pack token) ttlSesji) :: IO (Either R.Reply Bool))
+        pure ()
+
+-- | Blokada konta: po tylu nieudanych logowaniach z rzędu na ten e-mail (z dowolnych IP)
+-- /login zwraca 429 do wygaśnięcia licznika. Liczymy też nieistniejące konta, więc nie da się
+-- po tym odróżnić, czy e-mail jest zarejestrowany.
+maxProbLogowania :: Integer
+maxProbLogowania = 10
+
+oknoProbSekundy :: Integer
+oknoProbSekundy = 900
+
+kluczProb :: String -> BS.ByteString
+kluczProb mail = BC8.pack ("proby:" ++ map toLower mail)
+
+liczbaProb :: R.Connection -> String -> IO Integer
+liczbaProb redisConn mail = do
+        wynik <- R.runRedis redisConn (R.get (kluczProb mail)) :: IO (Either R.Reply (Maybe BS.ByteString))
+        case wynik of
+          Right (Just v) -> return (maybe 0 id (readMaybe (BC8.unpack v)))
+          _ -> return 0
+
+zapiszNieudanaProbe :: R.Connection -> String -> IO ()
+zapiszNieudanaProbe redisConn mail = do
+        _ <- (R.runRedis redisConn (do
+                _ <- (R.incr (kluczProb mail) :: R.Redis (Either R.Reply Integer))
+                (R.expire (kluczProb mail) oknoProbSekundy :: R.Redis (Either R.Reply Bool))) :: IO (Either R.Reply Bool))
+        pure ()
+
+zerujProby :: R.Connection -> String -> IO ()
+zerujProby redisConn mail = do
+        _ <- (R.runRedis redisConn (R.del [kluczProb mail]) :: IO (Either R.Reply Integer))
+        pure ()
+
 zapiszToken :: R.Connection -> String -> String -> IO Bool
 zapiszToken redisConn token mail = do
-        wynik <- R.runRedis redisConn (R.setex (BC8.pack token) 3600 (BC8.pack mail)) :: IO (Either R.Reply R.Status)
+        wynik <- R.runRedis redisConn (R.setex (BC8.pack token) ttlSesji (BC8.pack mail)) :: IO (Either R.Reply R.Status)
         case wynik of 
           Left _ -> return False 
           Right _ -> return True
