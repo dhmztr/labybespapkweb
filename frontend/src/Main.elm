@@ -384,8 +384,13 @@ przetworz msg model =
                         z =
                             s.zam
                     in
-                    case Maybe.map5 (\a b c d e -> ( a, b, c, d, e )) (parsuj z.startLat) (parsuj z.startLon) (parsuj z.celLat) (parsuj z.celLon) (String.toInt z.miejsca) of
-                        Just ( sLat, sLon, cLat, cLon, ile ) ->
+                    case
+                        Maybe.map2
+                            (\( sLat, sLon, cLat ) ( cLon, ile ) -> { sLat = sLat, sLon = sLon, cLat = cLat, cLon = cLon, ile = ile })
+                            (Maybe.map3 (\a b c -> ( a, b, c )) (parsuj z.startLat) (parsuj z.startLon) (parsuj z.celLat))
+                            (Maybe.map2 Tuple.pair (parsuj z.celLon) (String.toInt z.miejsca))
+                    of
+                        Just { sLat, sLon, cLat, cLon, ile } ->
                             case sprawdzZamowienie sLat sLon cLat cLon ile of
                                 Nothing ->
                                     ( { s | zam = { z | stan = ZamWysylanie }, wersja = s.wersja + 1 }, zamow s.token sLat sLon cLat cLon ile )
